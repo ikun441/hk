@@ -1,3 +1,4 @@
+from app.services import knowledge_service
 from app.services.knowledge_service import chunks, embed
 from app.models import Assignment, Customer
 
@@ -101,3 +102,120 @@ def test_cross_department_customer_assignment_does_not_expand_knowledge_acl(env,
     })
     assert results.status_code == 200, results.text
     assert all(item['document_id'] != cross_department.json()['id'] for item in results.json()['items'])
+
+
+def test_embedding_provider_settings_consent_and_secret_redaction(root, monkeypatch):
+    monkeypatch.setenv(knowledge_service.EXTERNAL_KEY_NAME, '')
+    monkeypatch.setattr(knowledge_service, 'store_api_key',
+                        lambda value: (monkeypatch.setenv(knowledge_service.EXTERNAL_KEY_NAME, value)
+                                       if value else monkeypatch.delenv(knowledge_service.EXTERNAL_KEY_NAME, raising=False)))
+    settings = root.put('/api/admin/knowledge/settings', json={
+        'provider': 'openai_compatible', 'model': 'text-embedding-3-small',
+        'base_url': 'https://embedding.example/v1', 'api_key': 'test-secret-key',
+        'clear_api_key': False,
+    })
+    assert settings.status_code == 200, settings.text
+    assert 'test-secret-key' not in settings.text
+    assert root.get('/api/admin/knowledge/settings').json()['api_key_configured'] is True
+
+    calls = []
+    def fake_external(texts, config):
+        calls.extend(texts)
+        return [{'0': 1.0, '1': 0.0} for _ in texts]
+    monkeypatch.setattr(knowledge_service, '_external', fake_external)
+
+    payload = {'title': '外部嵌入资料', 'content': '首次申报请准备营业执照和开票资料。'}
+    denied = root.post('/api/admin/knowledge', json=payload)
+    assert denied.status_code == 409
+    assert calls == []
+    created = root.post('/api/admin/knowledge', json=payload | {
+        'external_embedding_consent': True,
+    })
+    assert created.status_code == 201, created.text
+    assert calls == [payload['content']]
+
+    denied_search = root.post('/api/knowledge/search', json={'query': '首次申报需要准备什么？'})
+    assert denied_search.status_code == 409
+    searched = root.post('/api/knowledge/search', json={
+        'query': '首次申报需要准备什么？', 'external_embedding_consent': True,
+    })
+    assert searched.status_code == 200, searched.text
+    assert calls[-1] == '首次申报需要准备什么？'
+
+    no_reindex_consent = root.post('/api/admin/knowledge/settings/reindex', json={})
+    assert no_reindex_consent.status_code == 409
+    reindexed = root.post('/api/admin/knowledge/settings/reindex', json={
+        'external_consent': True,
+    })
+    assert reindexed.status_code == 200, reindexed.text
+    assert reindexed.json()['document_count'] == 1
+    assert root.get('/api/admin/knowledge/settings').json()['outdated_documents'] == 0
+
+
+def test_local_multilingual_model_is_available_in_fastembed():
+    from fastembed import TextEmbedding
+    available = {row['model'] for row in TextEmbedding.list_supported_models()}
+    assert knowledge_service.LOCAL_MODEL in available
+
+
+def test_embedding_key_is_saved_atomically_with_restricted_permissions(tmp_path, monkeypatch):
+    monkeypatch.setattr(knowledge_service, 'ROOT', tmp_path)
+    monkeypatch.delenv(knowledge_service.EXTERNAL_KEY_NAME, raising=False)
+    env_file = tmp_path / '.env'
+    env_file.write_text('AI_MODE=mock\nKNOWLEDGE_EMBEDDING_API_KEY=old-value\nOTHER=value\n')
+    knowledge_service.store_api_key('sk-test-value')
+    import stat
+    from dotenv import dotenv_values
+    saved = dotenv_values(env_file)
+    assert saved['AI_MODE'] == 'mock'
+    assert saved['OTHER'] == 'value'
+    assert saved[knowledge_service.EXTERNAL_KEY_NAME] == 'sk-test-value'
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+    knowledge_service.store_api_key('')
+    assert knowledge_service.EXTERNAL_KEY_NAME not in dotenv_values(env_file)
+
+
+def test_knowledge_folders_match_document_scope_and_filter(env, root):
+    global_folder = root.post('/api/admin/knowledge/folders', json={'name': '全局资料'})
+    dept_folder = root.post('/api/admin/knowledge/folders', json={
+        'name': '一部资料', 'department_id': 1,
+    })
+    assert global_folder.status_code == 201, global_folder.text
+    assert dept_folder.status_code == 201, dept_folder.text
+    global_doc = root.post('/api/admin/knowledge', json={
+        'title': '全局办理指南', 'content': '全局服务办理说明。',
+        'folder_id': global_folder.json()['id'],
+    })
+    dept_doc = root.post('/api/admin/knowledge', json={
+        'title': '一部申报指南', 'content': '一部服务办理说明。', 'department_id': 1,
+        'folder_id': dept_folder.json()['id'],
+    })
+    assert global_doc.status_code == 201, global_doc.text
+    assert dept_doc.status_code == 201, dept_doc.text
+    mismatch = root.post('/api/admin/knowledge', json={
+        'title': '范围不匹配', 'content': '不应写入。', 'department_id': 2,
+        'folder_id': dept_folder.json()['id'],
+    })
+    assert mismatch.status_code == 422
+    filtered = root.get(f"/api/admin/knowledge?folder_id={dept_folder.json()['id']}")
+    assert [doc['id'] for doc in filtered.json()['items']] == [dept_doc.json()['id']]
+    assert root.get(f"/api/admin/knowledge/{dept_doc.json()['id']}").json()['folder_id'] == dept_folder.json()['id']
+
+    department_admin = env[0]('manager')
+    assert [f['id'] for f in department_admin.get('/api/admin/knowledge/folders').json()] == [dept_folder.json()['id']]
+    assert department_admin.get(f"/api/admin/knowledge?folder_id={global_folder.json()['id']}").status_code == 404
+
+
+def test_mock_analysis_does_not_call_external_embedding(root, customer, message, monkeypatch):
+    monkeypatch.setenv(knowledge_service.EXTERNAL_KEY_NAME, 'unused-secret')
+    monkeypatch.setattr(knowledge_service, 'store_api_key', lambda value: None)
+    saved = root.put('/api/admin/knowledge/settings', json={
+        'provider': 'openai_compatible', 'model': 'text-embedding-3-small',
+        'base_url': 'https://embedding.example/v1', 'api_key': '', 'clear_api_key': False,
+    })
+    assert saved.status_code == 200, saved.text
+    monkeypatch.setattr(knowledge_service, '_external',
+                        lambda *args: (_ for _ in ()).throw(AssertionError('external call in mock mode')))
+    result = root.post(f"/api/customers/{customer['id']}/analyze", json={})
+    assert result.status_code == 201, result.text
+    assert result.json()['proposal']['knowledge_citations'] == []

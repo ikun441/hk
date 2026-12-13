@@ -82,11 +82,32 @@ def mock_jungian(proposal, messages, profile, db):
 
 def analyze(db, customer, profile, messages, external_consent, user):
     cfg = config_status(db)
+    embedding_cfg = knowledge_service.embedding_settings(db)
+    if cfg['mode'] not in ('mock', 'real'):
+        raise HTTPException(503, 'AI_MODE 仅支持 mock 或 real')
+    if cfg['mode'] == 'real':
+        if (not cfg['configured'] or not cfg['external_ai_enabled']
+                or not cfg['data_policy'].strip() or not external_consent):
+            raise HTTPException(409, '真实 AI 需要服务端密钥、启用外发规则，并确认本次处理已获授权及完成脱敏检查')
+        if not cfg['base_url'].startswith('https://'):
+            raise HTTPException(503, '真实 AI 地址必须使用 HTTPS')
     knowledge_query = '\n'.join(m.content[:1000] for m in messages if m.speaker == 'customer')[-8000:]
     knowledge_department = customer.department_id if user.role == 'superadmin' else user.department_id
-    knowledge_hits = knowledge_service.find(
-        db, knowledge_query, department_id=knowledge_department, limit=4
-    ) if knowledge_query.strip() else []
+    # In mock mode never send a query to an external embedding provider. Real mode has
+    # already passed the existing per-analysis consent and external-AI configuration gate.
+    may_use_external_embedding = cfg['mode'] == 'real' and external_consent
+    if embedding_cfg['provider'] == 'openai_compatible' and not may_use_external_embedding:
+        knowledge_hits = []
+    elif knowledge_query.strip():
+        if embedding_cfg['provider'] == 'openai_compatible':
+            secrets = [customer.name, customer.contact, customer.contact_info]
+            knowledge_query = mask_value(knowledge_query, secrets)
+        knowledge_hits = knowledge_service.find(
+            db, knowledge_query, department_id=knowledge_department, limit=4,
+            external_consent=may_use_external_embedding,
+        )
+    else:
+        knowledge_hits = []
     citations = [KnowledgeCitation.model_validate(hit) for hit in knowledge_hits]
     if cfg['mode'] == 'mock':
         customer_messages = [m for m in messages if m.speaker == 'customer']
@@ -106,12 +127,6 @@ def analyze(db, customer, profile, messages, external_consent, user):
         if citations:
             proposal.reasoning_summary += ' Mock 演示已检索知识库资料，正式使用前请核对引用来源。'
         return protect_refusal(proposal, messages), 'mock'
-    if cfg['mode'] != 'real':
-        raise HTTPException(503, 'AI_MODE 仅支持 mock 或 real')
-    if not cfg['configured'] or not cfg['external_ai_enabled'] or not cfg['data_policy'].strip() or not external_consent:
-        raise HTTPException(409, '真实 AI 需要服务端密钥、启用外发规则，并确认本次处理已获授权及完成脱敏检查')
-    if not cfg['base_url'].startswith('https://'):
-        raise HTTPException(503, '真实 AI 地址必须使用 HTTPS')
     secrets = [customer.name, customer.contact, customer.contact_info]
     counted = jungian_service.used_ids(db, customer.id)
     payload = mask_value({'customer_id':customer.id, 'current_business_profile': profile.business,

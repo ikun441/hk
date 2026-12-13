@@ -174,3 +174,16 @@ class KnowledgeChunk(Base):
     embedding = Column(JSON, nullable=False)
     embedding_model = Column(String(100), nullable=False)
     __table_args__ = (UniqueConstraint('document_id', 'ordinal'),)
+
+class KnowledgeFolder(Timestamps, Base):
+    __tablename__ = 'knowledge_folders'
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
+    department_id = Column(ForeignKey('departments.id'), index=True)
+    created_by = Column(ForeignKey('users.id'), nullable=False)
+    __table_args__ = (UniqueConstraint('name', 'department_id'),)
+
+class KnowledgeDocumentFolder(Base):
+    __tablename__ = 'knowledge_document_folders'
+    document_id = Column(ForeignKey('knowledge_documents.id', ondelete='CASCADE'), primary_key=True)
+    folder_id = Column(ForeignKey('knowledge_folders.id', ondelete='CASCADE'), nullable=False, index=True)

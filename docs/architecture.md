@@ -39,6 +39,9 @@ erDiagram
  profile_change_requests ||--o{ suggestion_feedback : receives
  knowledge_documents ||--o{ knowledge_chunks : indexes
  departments ||--o{ knowledge_documents : scopes
+ departments ||--o{ knowledge_folders : scopes
+ knowledge_folders ||--o{ knowledge_document_folders : contains
+ knowledge_documents ||--o| knowledge_document_folders : files
 ```
 
 使用外键、消息指纹唯一索引、客户及消息时间索引、画像客户唯一键、客户版本联合唯一键。每个历史快照保存实际八维 score_delta，包括版本恢复操作。JSON 用于提案、画像快照及字段元数据；角色、授权、消息和审计为独立关系表。PostgreSQL 迁移需安装驱动，改 DATABASE_URL，并针对实际部署执行迁移与回归测试；当前 CLI 备份恢复仅适配 SQLite。
@@ -57,11 +60,11 @@ API 由 /docs 和 /openapi.json 给出精确 Schema；主要路由：
 | 导入 | GET /api/imports/template；POST /api/imports/text、excel、{id}/confirm；GET /api/imports/{id} |
 | 画像 | GET /api/customers/{id}/profile、versions；POST /api/customers/{id}/analyze、restore |
 | 审核 | GET /api/requests；GET /api/requests/{id}；POST /api/requests/{id}/review、feedback |
-| 管理 | GET/POST /api/admin/users、departments、knowledge；PUT/DELETE /api/admin/users/{id}、departments/{id}、knowledge/{id}；GET /api/admin/knowledge/{id} |
+| 管理 | GET/POST /api/admin/users、departments、knowledge；GET/PUT /api/admin/knowledge/settings；POST /api/admin/knowledge/settings/download、settings/reindex、folders；GET /api/admin/knowledge/folders、{id}；PUT/DELETE /api/admin/users/{id}、departments/{id}、knowledge/{id} |
 | 知识检索 | POST /api/knowledge/search（全局与当前用户所属部门资料；可选客户校验。跨部门客户授权不会扩大资料权限） |
 | 设置 | GET/PUT /api/admin/settings；GET /api/admin/audits；GET /api/dashboard |
 
-知识文档按约900字符分块，保存本地字符 n-gram 哈希向量；SQLite 小型数据集采用精确余弦扫描。部门 ACL 在检索候选查询中先过滤，之后才计算相似度。员工分析检索全局及员工本部门资料，超级管理员依据客户部门检索；每次最多4片段。真实 AI 输入把其视为不可信上下文，引用则由服务端保存本轮命中快照。当前字符向量偏向措辞相近的检索，不替代多语言语义嵌入或大规模向量索引。
+知识文档按约900字符分块，可使用本地哈希、本地 multilingual-e5-small 或 OpenAI 兼容嵌入；SQLite 采用精确余弦扫描。部门 ACL 在检索候选查询中先过滤，之后才计算相似度。员工分析检索全局及员工本部门资料，超级管理员依据客户部门检索；每次最多4片段。真实 AI 输入把片段视为不可信上下文，引用由服务端保存本轮命中快照。外部嵌入需要每次操作单独确认；Mock 分析不会调用外部嵌入，真实分析沿用 AI 外发规则和逐次授权。更换模型不会隐式重写索引，须由管理员显式触发重建。文件夹使用独立关系表保存，文档与文件夹必须属于相同资料范围。
 
 ## 参考实现资料
 

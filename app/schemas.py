@@ -183,9 +183,33 @@ class KnowledgeDocumentIn(Strict):
     content: str = Field(min_length=1, max_length=200000)
     source: str = Field(default='', max_length=500)
     department_id: int | None = None
+    folder_id: int | None = Field(default=None, ge=1)
+    external_embedding_consent: bool = False
+
+class KnowledgeEmbeddingSettingsIn(Strict):
+    provider: Literal['hash', 'local_multilingual', 'openai_compatible'] = 'hash'
+    model: str = Field(default='', max_length=200)
+    base_url: str = Field(default='', max_length=500)
+    api_key: str = Field(default='', max_length=1000)
+    clear_api_key: bool = False
+
+    @field_validator('api_key')
+    @classmethod
+    def reject_control_characters(cls, value):
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError('API Key 不能包含换行或控制字符')
+        return value
+
+class KnowledgeFolderIn(Strict):
+    name: str = Field(min_length=1, max_length=100)
+    department_id: int | None = None
+
+class KnowledgeReindexIn(Strict):
+    external_consent: bool = False
 
 class KnowledgeSearchIn(Strict):
     query: str = Field(min_length=1, max_length=5000)
     customer_id: int | None = Field(default=None, ge=1)
     department_id: int | None = Field(default=None, ge=1)
     limit: int = Field(default=5, ge=1, le=10)
+    external_embedding_consent: bool = False
