@@ -10,7 +10,7 @@ import json
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError, OperationalError
 from .db import init_db
-from .api import auth_routes, customers, imports, profiles, admin, knowledge
+from .api import auth_routes, customers, imports, profiles, admin, knowledge, ai_chat
 
 @asynccontextmanager
 async def lifespan(app):
@@ -52,7 +52,7 @@ async def database_error(request,exc):
     return JSONResponse({'detail':'数据库暂时忙碌或不可用，请重试；持续失败请联系管理员'},status_code=503)
 
 for router in [auth_routes.router,customers.router,imports.router,profiles.router,admin.router,
-               knowledge.router,knowledge.search_router]:
+               knowledge.router,knowledge.search_router,ai_chat.router]:
     app.include_router(router)
 STATIC=Path(__file__).parent/'static'
 app.mount('/static',StaticFiles(directory=STATIC),name='static')

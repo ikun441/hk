@@ -213,3 +213,15 @@ class KnowledgeSearchIn(Strict):
     department_id: int | None = Field(default=None, ge=1)
     limit: int = Field(default=5, ge=1, le=10)
     external_embedding_consent: bool = False
+
+
+class ChatMessage(Strict):
+    role: Literal['user', 'assistant']
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AIChatIn(Strict):
+    message: str = Field(min_length=1, max_length=2000)
+    customer_id: int | None = Field(default=None, ge=1)
+    external_consent: bool = False
+    history: list[ChatMessage] = Field(default_factory=list, max_length=8)

@@ -8,7 +8,8 @@ import {renderImport} from './import.js';
 import {renderProfiles} from './profiles.js';
 import {renderApprovals} from './approvals.js';
 import {renderAdmin} from './admin.js';
-const routes=[['dashboard','工作台','home'],['customers','客户管理','users'],['import','聊天导入','import'],['profiles','AI画像中心','spark'],['approvals','审核中心','check'],['admin','系统管理','settings']];
+import {renderAiChat} from './chat.js';
+const routes=[['dashboard','工作台','home'],['customers','客户管理','users'],['import','聊天导入','import'],['profiles','AI画像中心','spark'],['ai-chat','AI 对话','search'],['approvals','审核中心','check'],['admin','系统管理','settings']];
 let navigationId=0;
 const root=document.querySelector('#root');
 
@@ -41,8 +42,9 @@ async function navigate(){
   const target=document.createElement('div');target.className='page-stage';
   try{
     if(route.startsWith('customer/'))await renderDetail(target,Number(route.split('/')[1]));
-    else await ({dashboard,customers:renderCustomers,import:renderImport,profiles:renderProfiles,approvals:renderApprovals,admin:renderAdmin}[route]||dashboard)(target);
+    else await ({dashboard,customers:renderCustomers,import:renderImport,profiles:renderProfiles,'ai-chat':renderAiChat,approvals:renderApprovals,admin:renderAdmin}[route]||dashboard)(target);
     if(id===navigationId){content.replaceChildren(target);content.setAttribute('aria-busy','false');enhanceMotion(target);document.title=`${document.querySelector('#breadcrumb').textContent} · 企客 CRM`;}
+    else target._dispose?.();
   }catch(error){if(id===navigationId){content.setAttribute('aria-busy','false');content.innerHTML=`<div class="error">${esc(error.message)}</div>`;}}
 }
 window.addEventListener('hashchange',navigate);
