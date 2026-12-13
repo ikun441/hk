@@ -115,6 +115,14 @@ class JungianContext(Strict):
     projected_scores: dict[Dimension, int]
     excluded_evidence_message_ids: list[int] = Field(default_factory=list)
 
+class KnowledgeCitation(Strict):
+    document_id: int = Field(ge=1)
+    chunk_id: int = Field(ge=1)
+    title: str = Field(min_length=1, max_length=200)
+    source: str = Field(default='', max_length=500)
+    excerpt: str = Field(min_length=1, max_length=1200)
+    similarity: float = Field(ge=0, le=1)
+
 class Proposal(Strict):
     customer_id: int
     evidence_message_ids: list[int] = Field(min_length=1, max_length=100)
@@ -123,6 +131,7 @@ class Proposal(Strict):
     jungian_analysis: dict[Dimension, JungianAssessment] = Field(default_factory=dict)
     jungian_guidance: JungianGuidance | None = None
     jungian_context: JungianContext | None = None
+    knowledge_citations: list[KnowledgeCitation] = Field(default_factory=list, max_length=5)
     needs_summary: str = Field(default='', max_length=2000)
     suggested_reply: str = Field(max_length=4000)
     avoid_reply: str = Field(default='', max_length=4000)
@@ -168,3 +177,15 @@ class SettingsIn(Strict):
     company_name: str = Field(min_length=1, max_length=100)
     external_ai_enabled: bool = False
     data_policy: str = Field(default='', max_length=4000)
+
+class KnowledgeDocumentIn(Strict):
+    title: str = Field(min_length=1, max_length=200)
+    content: str = Field(min_length=1, max_length=200000)
+    source: str = Field(default='', max_length=500)
+    department_id: int | None = None
+
+class KnowledgeSearchIn(Strict):
+    query: str = Field(min_length=1, max_length=5000)
+    customer_id: int | None = Field(default=None, ge=1)
+    department_id: int | None = Field(default=None, ge=1)
+    limit: int = Field(default=5, ge=1, le=10)

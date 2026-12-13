@@ -155,3 +155,22 @@ class Feedback(Base):
     useful = Column(Boolean, nullable=False)
     note = Column(Text, default='', nullable=False)
     updated_at = Column(DateTime, default=now, onupdate=now, nullable=False)
+
+class KnowledgeDocument(Timestamps, Base):
+    __tablename__ = 'knowledge_documents'
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)
+    content = Column(Text, nullable=False)
+    source = Column(String(500), default='', nullable=False)
+    department_id = Column(ForeignKey('departments.id'), index=True)
+    created_by = Column(ForeignKey('users.id'), nullable=False)
+
+class KnowledgeChunk(Base):
+    __tablename__ = 'knowledge_chunks'
+    id = Column(Integer, primary_key=True)
+    document_id = Column(ForeignKey('knowledge_documents.id'), nullable=False, index=True)
+    ordinal = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False)
+    embedding = Column(JSON, nullable=False)
+    embedding_model = Column(String(100), nullable=False)
+    __table_args__ = (UniqueConstraint('document_id', 'ordinal'),)

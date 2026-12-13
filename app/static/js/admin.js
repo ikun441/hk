@@ -1,9 +1,9 @@
 import {api} from './api.js';
 import {esc,labels,heading,panel,empty,field,input,textarea,select,formHandler,toast,modal,closeModal,canAdmin,isSuper,pager,bindPager,fullDate} from './ui.js';
 
-export async function renderAdmin(root,tab='users',page=1){
+export async function renderAdmin(root,tab='users',page=1,query=''){
   if(!canAdmin())throw new Error('当前账号没有系统管理权限');
-  root.innerHTML=heading('系统管理','维护团队账号、客户权限与数据处理规则。','','ADMINISTRATION / 系统设置')+`<div class="tabs">${[['users','账号与权限'],['departments','部门管理'],['assignments','客户归属'],['audits','操作日志'],['settings','AI与基础设置']].map(([k,l])=>`<button data-tab="${k}" class="${k===tab?'active':''}">${l}</button>`).join('')}</div><div id="admin-body"></div>`;
+  root.innerHTML=heading('系统管理','维护团队账号、客户权限与数据处理规则。','','ADMINISTRATION / 系统设置')+`<div class="tabs">${[['users','账号与权限'],['departments','部门管理'],['assignments','客户归属'],['knowledge','向量知识库'],['audits','操作日志'],['settings','AI与基础设置']].map(([k,l])=>`<button data-tab="${k}" class="${k===tab?'active':''}">${l}</button>`).join('')}</div><div id="admin-body"></div>`;
   root.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>renderAdmin(root,b.dataset.tab).catch(e=>toast(e.message)));const content=root.querySelector('#admin-body');
   if(tab==='users'){
     const data=await api(`/admin/users?page=${page}&page_size=15`);
@@ -15,6 +15,8 @@ export async function renderAdmin(root,tab='users',page=1){
     if(isSuper()){content.querySelector('#new-dept').onclick=()=>departmentForm(null,()=>renderAdmin(root,tab));content.querySelectorAll('[data-dept]').forEach(b=>b.onclick=()=>departmentForm(data.find(d=>d.id===Number(b.dataset.dept)),()=>renderAdmin(root,tab)));}
   }else if(tab==='assignments'){
     content.innerHTML=panel('客户归属与跨部门协作',`<div class="panel-body"><p class="admin-note">在客户档案的“编辑档案”中调整负责员工及所属部门。超级管理员可勾选额外授权员工，支持跨部门协作。管理员仅可分配本部门客户。所有变更均记录审计日志。</p><a href="#customers"><button class="primary">前往客户管理</button></a></div>`);
+  }else if(tab==='knowledge'){
+    await renderKnowledge(content,root,page,query);
   }else if(tab==='audits'){
     const data=await api(`/admin/audits?page=${page}&page_size=20`);content.innerHTML=panel('关键操作审计',`<div class="table-wrap"><table><thead><tr><th>操作时间</th><th>操作人</th><th>操作</th><th>对象</th><th>详情</th></tr></thead><tbody>${data.items.map(a=>`<tr><td>${fullDate(a.created_at)}</td><td>${a.user_id?'#'+a.user_id:'本地管理工具'}</td><td>${esc(a.action)}</td><td>${esc(a.entity||'—')}</td><td class="wrap">${esc(JSON.stringify(a.detail))}</td></tr>`).join('')}</tbody></table></div>${pager(data)}`);bindPager(content,p=>renderAdmin(root,tab,p));
   }else{
@@ -22,6 +24,52 @@ export async function renderAdmin(root,tab='users',page=1){
     if(isSuper())formHandler(content.querySelector('form'),async values=>{await api('/admin/settings',{method:'PUT',body:{...values,external_ai_enabled:values.external_ai_enabled==='on'}});const workspaceName=document.querySelector('#workspace-name');if(workspaceName)workspaceName.textContent=values.company_name;toast('系统设置已保存');});else content.querySelectorAll('input,textarea').forEach(e=>e.disabled=true);
   }
 }
+
+async function renderKnowledge(content,root,page=1,query=''){
+  const data=await api(`/admin/knowledge?page=${page}&page_size=15&q=${encodeURIComponent(query)}`);
+  const departments=await api('/admin/departments');
+  content.innerHTML=`<div class="panel-body"><p class="admin-note">维护供 AI 回复检索的业务资料。建议录入服务范围、办理流程、常见问题和经确认的政策说明；检索结果会显示命中的资料片段，便于检查知识库是否覆盖问题。</p><form id="knowledge-filter" class="toolbar" role="search">${input('q',query,'search','maxlength="200" placeholder="按标题搜索知识库"')}<button type="submit">搜索文档</button>${query?'<button type="button" id="clear-knowledge-filter">清除</button>':''}</form></div>`+
+    panel('知识文档',data.items.length?`<div class="table-wrap"><table><thead><tr><th>标题 / 来源</th><th>可见范围</th><th>分块</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead><tbody>${data.items.map(doc=>`<tr><td class="name">${esc(doc.title)}<span class="minor">${esc(doc.source||'未注明来源')} · #${doc.id}</span></td><td>${doc.department_id?esc(departments.find(d=>d.id===doc.department_id)?.name||`部门 #${doc.department_id}`):'全局'}</td><td>${Number.isFinite(Number(doc.chunk_count))?Number(doc.chunk_count):0}</td><td>${doc.active?'启用':'停用'}</td><td>${fullDate(doc.created_at)}</td><td><button class="text" data-knowledge-edit="${doc.id}">编辑</button><button class="text danger" data-knowledge-delete="${doc.id}">删除</button></td></tr>`).join('')}</tbody></table></div>`:empty(query?'没有匹配的知识文档':'知识库还没有文档','新增业务资料后，可在下方检索预览中检查召回内容。'),`<button class="primary" id="new-knowledge">＋ 新增知识文档</button>`)+pager(data)+
+    panel('检索预览',`<div class="panel-body"><p class="hint">输入业务问题，查看当前账号可用的知识片段及相关度。</p><form id="knowledge-search" class="toolbar">${isSuper()?select('department_id',[['','全局资料'],...departments.map(d=>[d.id,d.name])]):''}${input('query','','search','required maxlength="1000" placeholder="例如：客户如何准备首次申报材料？"')}<button type="submit" class="primary">检索</button></form><div id="knowledge-search-results" aria-live="polite"></div><p class="error" id="knowledge-search-error"></p></div>`);
+  content.querySelector('#knowledge-filter').onsubmit=e=>{e.preventDefault();const q=new FormData(e.currentTarget).get('q').trim();renderAdmin(root,'knowledge',1,q).catch(err=>toast(err.message));};
+  const clear=content.querySelector('#clear-knowledge-filter');if(clear)clear.onclick=()=>renderAdmin(root,'knowledge',1,'').catch(err=>toast(err.message));
+  content.querySelector('#new-knowledge').onclick=()=>knowledgeForm(null,departments,()=>renderAdmin(root,'knowledge',page,query)).catch(err=>toast(err.message));
+  content.querySelectorAll('[data-knowledge-edit]').forEach(button=>button.onclick=()=>knowledgeForm(Number(button.dataset.knowledgeEdit),departments,()=>renderAdmin(root,'knowledge',page,query)).catch(err=>toast(err.message)));
+  content.querySelectorAll('[data-knowledge-delete]').forEach(button=>button.onclick=()=>deleteKnowledge(Number(button.dataset.knowledgeDelete),data.items.find(doc=>doc.id===Number(button.dataset.knowledgeDelete)),()=>renderAdmin(root,'knowledge',page,query)));
+  bindPager(content,next=>renderAdmin(root,'knowledge',next,query));
+  content.querySelector('#knowledge-search').onsubmit=async e=>{
+    e.preventDefault();const form=e.currentTarget,results=content.querySelector('#knowledge-search-results'),error=content.querySelector('#knowledge-search-error');
+    error.textContent='';results.setAttribute('aria-busy','true');results.innerHTML='<p class="hint">正在检索…</p>';
+    try{
+      const formData=new FormData(form),departmentId=formData.get('department_id');
+      const body={query:formData.get('query').trim(),limit:5};if(isSuper())body.department_id=departmentId?Number(departmentId):null;
+      const response=await api('/knowledge/search',{method:'POST',body});
+      results.innerHTML=response.items.length?`<div class="table-wrap"><table><thead><tr><th>资料</th><th>命中片段</th><th>相关度</th></tr></thead><tbody>${response.items.map(item=>`<tr><td class="name">${esc(item.title)}<span class="minor">${esc(item.source||'')} · #${Number(item.document_id)}</span></td><td class="wrap">${esc(item.excerpt)}</td><td>${Number.isFinite(Number(item.similarity))?Number(item.similarity).toFixed(3):'—'}</td></tr>`).join('')}</tbody></table></div>`:empty('没有找到相关资料','试试换一种问法，或补充更具体的关键词。');
+    }catch(err){results.innerHTML='';error.textContent=err.message;}
+    finally{results.setAttribute('aria-busy','false');}
+  };
+}
+
+async function knowledgeForm(documentId,departments,onSaved){
+  let doc=null;
+  if(documentId)doc=await api(`/admin/knowledge/${documentId}`);
+  const departmentOptions=isSuper()?[['','全局知识库'],...departments.map(d=>[d.id,d.name])]:departments.map(d=>[d.id,d.name]);
+  const selectedDepartment=doc?.department_id??(isSuper()?'':departments[0]?.id??'');
+  const departmentField=isSuper()?field('资料范围',select('department_id',departmentOptions,selectedDepartment),true,'全局资料可被所有授权员工检索；部门资料仅在相应部门范围内使用。'):
+    `${field('资料范围',`<p>${esc(departments[0]?.name||'本部门')} · 仅本部门员工可检索</p>${input('department_id',departments[0]?.id??'','hidden')}`,true)}`;
+  const m=modal(doc?'编辑知识文档':'新增知识文档',`<form>${field('文档标题',input('title',doc?.title||'','text','required maxlength="200"'))}${field('来源说明',input('source',doc?.source||'','text','maxlength="200" placeholder="例如：客户服务手册 v2"'))}${departmentField}${field('知识内容',textarea('content',doc?.content||'','required maxlength="200000" rows="14" placeholder="粘贴已确认、适合供员工检索的业务资料…"'),true,'支持纯文本内容。保存后系统会切分内容并生成向量索引。') }<p class="hint">请只录入经过确认且适合当前可见范围的资料；避免粘贴不必要的客户个人信息。</p><p class="error"></p><div class="actions"><button type="submit" class="primary">保存文档</button></div></form>`,true);
+  formHandler(m.querySelector('form'),async values=>{
+    values.department_id=values.department_id?Number(values.department_id):null;
+    await api(doc?`/admin/knowledge/${documentId}`:'/admin/knowledge',{method:doc?'PUT':'POST',body:values});
+    closeModal();toast(doc?'知识文档已更新':'知识文档已加入知识库');await onSaved();
+  });
+}
+
+function deleteKnowledge(id,doc,onSaved){
+  const confirm=modal('删除知识文档',`<p class="hint">将从检索范围中移除“${esc(doc?.title||`文档 #${id}`)}”。</p><p class="error" id="knowledge-delete-error"></p><div class="actions"><button id="confirm-knowledge-delete" class="danger">确认删除</button></div>`);
+  confirm.querySelector('#confirm-knowledge-delete').onclick=async e=>{const button=e.currentTarget;button.disabled=true;try{await api(`/admin/knowledge/${id}`,{method:'DELETE'});closeModal();toast('知识文档已删除');await onSaved();}catch(err){confirm.querySelector('#knowledge-delete-error').textContent=err.message;button.disabled=false;}};
+}
+
 async function userForm(user,onSaved){
   const departments=await api('/admin/departments');const u=user||{};
   const m=modal(user?'编辑账号与权限':'新建员工账号',`<form><div class="form-grid">${user?field('账号',`<p>${esc(u.username)} · #${u.id}</p>`):field('登录账号',input('username','','text','required minlength="2" maxlength="80" pattern="[a-zA-Z0-9_.@\\-]+"'))}${field('员工姓名',input('display_name',u.display_name,'text','required maxlength="100"'))}${!user?field('初始临时密码',input('password','','password','required minlength="12" maxlength="256" autocomplete="new-password"'),true,'首次登录必须修改；密码不得少于12位。'):''}${field('角色',select('role',(isSuper()?['superadmin','admin','employee','readonly']:['employee','readonly']).map(k=>[k,labels[k]]),u.role||'employee'))}${field('客户访问范围',select('scope',(isSuper()?['all','department','own','assigned']:['department','own','assigned']).map(k=>[k,labels[k]]),u.scope||'own'))}${field('所属部门',select('department_id',[['','未分配'],...departments.map(d=>[d.id,d.name])],u.department_id),true)}${user?field('账号状态',select('active',[['true','启用'],['false','停用']],String(u.active)),true):''}</div><p class="hint">管理员必须配置本部门范围，超级管理员必须配置全部范围。权限变更会撤销该账号现有会话。密码重置使用服务器管理工具。</p><p class="error"></p><div class="actions">${user?'<button type="button" class="danger" id="delete-user">删除账号</button>':''}<button type="submit" class="primary">保存账号</button></div></form>`);

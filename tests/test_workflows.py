@@ -339,12 +339,15 @@ def test_password_whitespace_preserved(root,env):
 def test_real_ai_valid_response_and_redacted_payload(root,customer,message,monkeypatch):
     monkeypatch.setenv('AI_MODE','real');monkeypatch.setenv('AI_API_KEY','never-expose-this-key')
     root.put('/api/admin/settings',json={'company_name':'企客','external_ai_enabled':True,'data_policy':'已授权业务数据的脱敏处理'})
+    document=root.post('/api/admin/knowledge',json={'title':'费用说明','content':'服务费用明细需要按服务范围逐项确认。','source':'服务手册','department_id':1})
+    assert document.status_code==201,document.text
     proposal=manual(customer['id'],message['id'])
     from app.schemas import Proposal
     proposal=Proposal.model_validate(proposal).model_dump()
     proposal['jungian_analysis']={d:{'confidence':'insufficient','reasoning':'缺乏此维度线索','evidence':[],'expression_tip':''} for d in proposal['jungian_updates']}
     proposal['jungian_analysis']['Te']={'confidence':'low','reasoning':'客户明确要求费用明细','expression_tip':'提供逐项费用清单','evidence':[{'message_id':message['id'],'quote':message['content']}]}
     proposal['jungian_guidance']={'summary':'Te线索使本次话术采用费用清单结构','dimensions':['Te'],'wording_tips':['逐项说明费用范围'],'basis':'proposal_preview'}
+    proposal['knowledge_citations']=[{'document_id':999,'chunk_id':999,'title':'伪造引用','source':'','excerpt':'伪造','similarity':1}]
     response=type('Response',(),{'raise_for_status':lambda self:None,'json':lambda self:{'choices':[{'message':{'content':json.dumps(proposal)}}]}})()
     with patch('app.services.ai_service.httpx.Client') as client:
         external=client.return_value.__enter__.return_value
@@ -352,8 +355,12 @@ def test_real_ai_valid_response_and_redacted_payload(root,customer,message,monke
         result=root.post(f'/api/customers/{customer["id"]}/analyze',json={'external_consent':True})
         assert result.status_code==201,result.text
         payload=external.post.call_args.kwargs['json']
-        assert 'approved_jungian' in payload['messages'][1]['content']
+        model_input=json.loads(payload['messages'][1]['content'])
+        assert 'approved_jungian' in model_input
         assert 'scoring_message_ids' in payload['messages'][1]['content']
+        assert model_input['knowledge_context'][0]['title']=='费用说明'
+        assert result.json()['proposal']['knowledge_citations'][0]['document_id']==document.json()['id']
+        assert all(citation['document_id']!=999 for citation in result.json()['proposal']['knowledge_citations'])
         assert '话术必须落实' in payload['messages'][0]['content'] or '推荐话术必须落实' in payload['messages'][0]['content']
         assert 'never-expose-this-key' not in result.text
     assert root.get(f'/api/customers/{customer["id"]}/profile').json()['version']==0

@@ -2,7 +2,8 @@ from datetime import datetime
 from app.api import customers as customer_api
 
 
-def test_dashboard_charts_match_authorized_records(env,root,customer,message):
+def test_dashboard_charts_match_authorized_records(env,root,customer,message,monkeypatch):
+    monkeypatch.setattr(customer_api,'now',lambda:datetime(2026,11,16,12,0))
     employee=env[0]('staff');outsider=env[0]('other')
     visible=employee.get('/api/dashboard').json()
     assert sum(visible['charts']['customer_status'].values())==visible['total_customers']==1
