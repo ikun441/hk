@@ -17,7 +17,7 @@ export async function analyzeCustomer(id,evidenceIds=[],onDone=()=>Promise.resol
     return;
   }
   const workspace=await api('/workspace');
-  const m=modal('生成客户分析提案',`<form><p class="hint">${evidenceIds.length?'将分析选中的 '+evidenceIds.length+' 条消息':'未选择消息，将分析最近 100 条聊天'}。分析结果先进入待审核队列，正式画像保持当前版本。</p><div class="notice">${workspace.ai_mode==='mock'?'当前为 Mock 演示模式，不向外发送数据；仅对明确的原文表达线索演示小幅增量，仍需审批。':'当前为真实 AI 模式。数据处理规则：'+esc(workspace.data_policy||'尚未配置，暂不可调用。')}</div>${workspace.ai_mode==='real'?'<label class="check"><input type="checkbox" name="external_consent" required>我确认已获得本次处理授权，并检查并清理了聊天、当前五维画像和本次检索到的知识片段中的敏感内容。</label>':''}<p class="error"></p><div class="actions"><button type="submit" class="primary">生成提案</button></div></form>`);
+  const m=modal('生成客户分析提案',`<form><p class="hint">${evidenceIds.length?'将分析选中的 '+evidenceIds.length+' 条消息':'未选择消息，将分析最近 100 条聊天'}。分析结果先进入待审核队列，正式画像保持当前版本。</p><div class="notice">当前使用真实 AI 服务。数据处理规则：${esc(workspace.data_policy||'尚未配置，暂不可调用。')}</div><label class="check"><input type="checkbox" name="external_consent" required>我确认已获得本次处理授权，并检查并清理了聊天、当前五维画像和本次检索到的知识片段中的敏感内容。</label><p class="error"></p><div class="actions"><button type="submit" class="primary">生成提案</button></div></form>`);
   formHandler(m.querySelector('form'),async data=>{const result=await api(`/customers/${id}/analyze`,{method:'POST',body:{evidence_message_ids:evidenceIds,external_consent:data.external_consent==='on'}});closeModal();toast('分析提案已生成，等待人工审核');await onDone();await showRequest(result.id,onDone);});
 }
 export async function renderProfiles(root,selected=''){

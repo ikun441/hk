@@ -21,6 +21,17 @@ def test_private_interface_address(supervisor,monkeypatch,value,expected):
     assert supervisor.private_address('en0')==expected
 
 
+@pytest.mark.parametrize('host', ['127.0.0.1', '192.168.1.20', '10.0.0.3', 'fd00::1'])
+def test_validate_host_accepts_loopback_and_private(supervisor, host):
+    assert supervisor.validate_host(host) == host
+
+
+@pytest.mark.parametrize('host', ['0.0.0.0', '8.8.8.8', '::', '2001:db8::1'])
+def test_validate_host_rejects_unspecified_and_public(supervisor, host):
+    with pytest.raises(SystemExit):
+        supervisor.validate_host(host)
+
+
 def test_address_change_disconnect_and_reconnect(supervisor,monkeypatch):
     addresses=iter(['10.30.154.32','10.30.163.86',None,'10.30.163.86'])
     monkeypatch.setattr(supervisor,'private_address',lambda interface:next(addresses))

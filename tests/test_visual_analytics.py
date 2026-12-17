@@ -26,7 +26,7 @@ def test_insights_return_real_versions_and_counts(root,customer,message):
     assert data['message_speakers']=={'customer':1,'employee':0}
     assert data['version_total']==1 and data['versions'][0]['version']==0
     assert all(x==50 for x in data['versions'][0]['scores'].values())
-    req=root.post(f'/api/customers/{cid}/analyze',json={}).json()
+    req=root.post(f'/api/customers/{cid}/analyze',json={'external_consent': True}).json()
     assert root.get(f'/api/customers/{cid}/insights').json()['request_status']['pending']==1
     approved=root.post(f'/api/requests/{req["id"]}/review',json={'action':'approve','expected_version':0})
     assert approved.status_code==200,approved.text

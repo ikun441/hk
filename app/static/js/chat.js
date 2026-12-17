@@ -18,8 +18,7 @@ export async function renderAiChat(root){
   const controller=new AbortController();
   const cfg=await api('/ai/chat/context',{signal:controller.signal});
   let disposed=false,busy=false,turns=[],customers=[],selectedCustomer=null,searchId=0,searchTimer;
-  const isReal=cfg.mode==='real';
-  const unavailable=isReal&&(!cfg.configured||!cfg.external_ai_enabled||!cfg.data_policy?.trim());
+  const unavailable=!cfg.configured||!cfg.external_ai_enabled||!cfg.data_policy?.trim();
   root._dispose=()=>{disposed=true;controller.abort();clearTimeout(searchTimer);};
   root.innerHTML=heading('AI 对话','用自然语言查询当前账号有权限查看的数据。','','READ-ONLY ASSISTANT')+`
     <div class="chat-workspace">
@@ -37,11 +36,11 @@ export async function renderAiChat(root){
         </div>
       </aside>
       <section class="panel chat-main" aria-label="AI 对话">
-        <div class="panel-head"><div><h2>工作空间助手</h2><p id="chat-focus">正在查询全部授权客户</p></div><div class="toolbar"><span class="pill ${isReal?'ai':'mock'}">${isReal?'真实 AI':'Mock 演示'}</span><button id="chat-clear" type="button" class="text">新建对话</button></div></div>
+        <div class="panel-head"><div><h2>工作空间助手</h2><p id="chat-focus">正在查询全部授权客户</p></div><div class="toolbar"><span class="pill ai">真实 AI</span><button id="chat-clear" type="button" class="text">新建对话</button></div></div>
         <div id="chat-messages" class="chat-messages" role="log" aria-label="对话消息" aria-live="polite" aria-relevant="additions text"></div>
         <form id="chat-form" class="chat-composer">
           ${unavailable?'<p class="error">真实 AI 尚未完成配置。请联系管理员配置密钥、外发规则和数据处理说明后使用。</p>':''}
-          ${isReal?`<div class="chat-consent"><label class="check"><input id="chat-consent" type="checkbox" ${unavailable?'disabled':''}><span>我确认本次查询数据已获授权，可发送至已配置的外部 AI 服务。</span></label>${cfg.data_policy?`<details><summary>查看数据处理说明</summary><p>${esc(cfg.data_policy)}</p></details>`:''}</div>`:'<p class="hint chat-mode-note">Mock 模式使用本地数据生成演示结果，不调用外部 AI。</p>'}
+          <div class="chat-consent"><label class="check"><input id="chat-consent" type="checkbox" ${unavailable?'disabled':''}><span>我确认本次查询数据已获授权，可发送至已配置的外部 AI 服务。</span></label>${cfg.data_policy?`<details><summary>查看数据处理说明</summary><p>${esc(cfg.data_policy)}</p></details>`:''}</div>
           <label class="sr-only" for="chat-message">输入查询问题</label>
           <textarea id="chat-message" name="message" maxlength="2000" required rows="3" placeholder="例如：总结近期需要跟进的客户，并列出依据" ${unavailable?'disabled':''}></textarea>
           <p id="chat-error" class="error" role="alert"></p>
@@ -57,7 +56,7 @@ export async function renderAiChat(root){
 
   function updateSubmit(){
     root.querySelector('#chat-length').textContent=input.value.length;
-    submit.disabled=busy||unavailable||!input.value.trim()||(isReal&&!consent?.checked);
+    submit.disabled=busy||unavailable||!input.value.trim()||!consent?.checked;
   }
   function welcome(){
     messages.innerHTML=`<div class="chat-welcome"><div class="chat-welcome-icon">${icon('spark')}</div><h2>今天想了解哪些数据？</h2><p>可以查询客户近况、整理沟通记录，或查找知识库依据。</p><div class="chat-examples">${EXAMPLES.map(text=>`<button type="button" data-example="${esc(text)}" ${unavailable?'disabled':''}>${esc(text)}<span aria-hidden="true">↗</span></button>`).join('')}</div></div>`;

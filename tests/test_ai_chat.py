@@ -13,6 +13,7 @@ from app.services import knowledge_service
 
 def ask(client, message='请查询这个客户的业务信息和沟通记录', **values):
     headers = values.pop('headers', None)
+    values.setdefault('external_consent', True)
     return client.post('/api/ai/chat', json={'message': message, **values}, headers=headers)
 
 
@@ -57,7 +58,7 @@ def test_chat_requires_login_and_context_does_not_expose_secrets(env, monkeypatc
     assert response.status_code == 200, response.text
     context = response.json()
     assert context['read_only'] is True
-    assert context['mode'] == 'mock'
+    assert context['mode'] == 'real'
     assert context['scope_label']
     assert context['capabilities']
     assert 'chat-provider-secret' not in response.text
@@ -113,19 +114,24 @@ def test_readonly_chat_does_not_mutate_business_data(env, root, customer, messag
     assert business_snapshot(env[1]) == before
 
 
-def test_mock_chat_never_calls_network_or_external_embeddings(env, customer, monkeypatch):
+def test_real_chat_uses_provider_and_external_embeddings_only_with_consent(env, customer, monkeypatch):
     with env[1].begin() as db:
         db.add(Setting(key='knowledge_embedding_config', value={
             'provider': 'openai_compatible', 'model': 'test-embedding',
             'base_url': 'https://embedding.example/v1',
         }))
-    def unexpected_embedding(*args, **kwargs):
-        raise AssertionError('mock AI chat must never call an external embedding provider')
-    monkeypatch.setattr(knowledge_service, 'embed_many', unexpected_embedding)
+    monkeypatch.setenv(knowledge_service.EXTERNAL_KEY_NAME, 'test-embedding-key')
+    calls = []
+    original = knowledge_service.embed_many
+    def tracked_embedding(*args, **kwargs):
+        calls.append(kwargs.get('external_consent'))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(knowledge_service, 'embed_many', tracked_embedding)
     response = ask(env[0]('reader'), '申报需要哪些材料', customer_id=customer['id'],
                    external_consent=True)
     assert response.status_code == 200, response.text
-    assert response.json()['mode'] == 'mock'
+    assert response.json()['mode'] == 'real'
+    assert calls and all(calls)
 
 
 @pytest.mark.parametrize('payload', [
@@ -166,7 +172,16 @@ def test_real_chat_requires_current_consent_and_external_policy(
     monkeypatch.setenv('AI_API_KEY', 'test-key')
     with env[1].begin() as db:
         for key, value in settings.items():
-            db.add(Setting(key=key, value=value))
+            record = db.get(Setting, key)
+            if record is None:
+                db.add(Setting(key=key, value=value))
+            else:
+                record.value = value
+        if 'data_policy' not in settings:
+            db.get(Setting, 'data_policy').value = ''
+        if not settings:
+            db.get(Setting, 'external_ai_enabled').value = False
+            db.get(Setting, 'data_policy').value = ''
     def unexpected_network(*args, **kwargs):
         raise AssertionError('real AI chat gate must reject before contacting provider')
     monkeypatch.setattr(httpx, 'Client', unexpected_network)

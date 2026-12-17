@@ -177,6 +177,27 @@ class SettingsIn(Strict):
     company_name: str = Field(min_length=1, max_length=100)
     external_ai_enabled: bool = False
     data_policy: str = Field(default='', max_length=4000)
+    # Runtime AI connection settings. Optional fields preserve the current value
+    # when an older client only submits the workspace settings. AI always uses
+    # the configured OpenAI-compatible provider.
+    ai_model: str | None = Field(default=None, min_length=1, max_length=200)
+    ai_base_url: str | None = Field(default=None, max_length=500)
+    ai_api_key: str | None = Field(default=None, max_length=1000)
+    clear_ai_api_key: bool = False
+
+    @field_validator('ai_api_key')
+    @classmethod
+    def reject_ai_key_control_characters(cls, value):
+        if value is not None and any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError('AI API Key 不能包含换行或控制字符')
+        return value
+
+    @field_validator('ai_model')
+    @classmethod
+    def reject_ai_model_control_characters(cls, value):
+        if value is not None and any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError('AI 模型名称不能包含换行或控制字符')
+        return value
 
 class KnowledgeDocumentIn(Strict):
     title: str = Field(min_length=1, max_length=200)

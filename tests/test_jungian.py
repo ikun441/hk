@@ -11,7 +11,7 @@ def add(root,cid,content,speaker='customer',minute=0):
     return r.json()['message']
 
 def analyze(root,cid,ids=None,manual=None):
-    body={'evidence_message_ids':ids or []}
+    body={'evidence_message_ids':ids or [], 'external_consent': True}
     if manual:body={'manual_proposal':manual}
     r=root.post(f'/api/customers/{cid}/analyze',json=body)
     assert r.status_code==201,r.text
@@ -29,7 +29,7 @@ def proposal(cid,msg,dim='Te',delta=2):
     p['jungian_guidance']={'summary':f'{dim}参与表达组织：先给结构化对照和清单。','dimensions':[dim],'wording_tips':['用清单说明服务范围'],'basis':'proposal_preview'}
     return p
 
-def test_mock_evidence_moves_score_only_after_approval(root,customer):
+def test_ai_evidence_moves_score_only_after_approval(root,customer):
     cid=customer['id'];m=add(root,cid,'请用表格逐项列出清单，方便我们对照。')
     req=analyze(root,cid)
     p=req['proposal'];assert p['jungian_updates']['Te']==2
@@ -122,7 +122,7 @@ def test_restore_keeps_evidence_ledger_and_explains_no_rescore(root,customer):
 def test_real_json_request_and_truncation_rejected(root,customer,monkeypatch):
     import json
     from unittest.mock import patch
-    monkeypatch.setenv('AI_MODE','real');monkeypatch.setenv('AI_API_KEY','test-key-not-secret')
+    monkeypatch.setenv('AI_API_KEY','test-key-not-secret')
     monkeypatch.setenv('AI_BASE_URL','https://api.deepseek.com')
     root.put('/api/admin/settings',json={'company_name':'测试','external_ai_enabled':True,'data_policy':'仅合成数据'})
     cid=customer['id'];m=add(root,cid,'请用表格清单说明。');p=proposal(cid,m)
@@ -140,7 +140,7 @@ def test_real_json_request_and_truncation_rejected(root,customer,monkeypatch):
 def test_real_positive_delta_requires_actual_guidance_mapping(root,customer,monkeypatch):
     import json
     from unittest.mock import patch
-    monkeypatch.setenv('AI_MODE','real');monkeypatch.setenv('AI_API_KEY','test-key-not-secret')
+    monkeypatch.setenv('AI_API_KEY','test-key-not-secret')
     root.put('/api/admin/settings',json={'company_name':'测试','external_ai_enabled':True,'data_policy':'仅合成数据'})
     cid=customer['id'];m=add(root,cid,'请用表格清单说明。');p=proposal(cid,m)
     p['jungian_guidance']['dimensions']=[]

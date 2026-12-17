@@ -53,14 +53,14 @@ def test_department_scoped_search_and_admin_management(env, root):
     }).status_code == 404
 
 
-def test_ai_mock_proposal_includes_server_generated_knowledge_citations(root, customer, message):
+def test_ai_proposal_includes_server_generated_knowledge_citations(root, customer, message):
     result = create_document(
         root, '财税服务费用说明',
         '服务费用明细会根据服务范围和办理事项确认。首次申报请先整理营业执照及开票资料。',
     )
     assert result.status_code == 201, result.text
 
-    response = root.post(f"/api/customers/{customer['id']}/analyze", json={})
+    response = root.post(f"/api/customers/{customer['id']}/analyze", json={'external_consent': True})
     assert response.status_code == 201, response.text
     proposal = response.json()['proposal']
     assert proposal['knowledge_citations']
@@ -162,12 +162,12 @@ def test_embedding_key_is_saved_atomically_with_restricted_permissions(tmp_path,
     monkeypatch.setattr(knowledge_service, 'ROOT', tmp_path)
     monkeypatch.delenv(knowledge_service.EXTERNAL_KEY_NAME, raising=False)
     env_file = tmp_path / '.env'
-    env_file.write_text('AI_MODE=mock\nKNOWLEDGE_EMBEDDING_API_KEY=old-value\nOTHER=value\n')
+    env_file.write_text('KNOWLEDGE_EMBEDDING_API_KEY=old-value\nOTHER=value\n')
     knowledge_service.store_api_key('sk-test-value')
     import stat
     from dotenv import dotenv_values
     saved = dotenv_values(env_file)
-    assert saved['AI_MODE'] == 'mock'
+    assert 'AI_MODE' not in saved
     assert saved['OTHER'] == 'value'
     assert saved[knowledge_service.EXTERNAL_KEY_NAME] == 'sk-test-value'
     assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
@@ -206,7 +206,7 @@ def test_knowledge_folders_match_document_scope_and_filter(env, root):
     assert department_admin.get(f"/api/admin/knowledge?folder_id={global_folder.json()['id']}").status_code == 404
 
 
-def test_mock_analysis_does_not_call_external_embedding(root, customer, message, monkeypatch):
+def test_ai_analysis_calls_external_embedding_only_after_consent(root, customer, message, monkeypatch):
     monkeypatch.setenv(knowledge_service.EXTERNAL_KEY_NAME, 'unused-secret')
     monkeypatch.setattr(knowledge_service, 'store_api_key', lambda value: None)
     saved = root.put('/api/admin/knowledge/settings', json={
@@ -214,8 +214,11 @@ def test_mock_analysis_does_not_call_external_embedding(root, customer, message,
         'base_url': 'https://embedding.example/v1', 'api_key': '', 'clear_api_key': False,
     })
     assert saved.status_code == 200, saved.text
-    monkeypatch.setattr(knowledge_service, '_external',
-                        lambda *args: (_ for _ in ()).throw(AssertionError('external call in mock mode')))
-    result = root.post(f"/api/customers/{customer['id']}/analyze", json={})
+    calls = []
+    def fake_external(texts, config):
+        calls.extend(texts)
+        return [{'0': 1.0, '1': 0.0} for _ in texts]
+    monkeypatch.setattr(knowledge_service, '_external', fake_external)
+    result = root.post(f"/api/customers/{customer['id']}/analyze", json={'external_consent': True})
     assert result.status_code == 201, result.text
-    assert result.json()['proposal']['knowledge_citations'] == []
+    assert calls

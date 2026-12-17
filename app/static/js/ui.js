@@ -2,7 +2,7 @@ import {session} from './api.js';
 export const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export const date=v=>v?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)):'尚未跟进';
 export const fullDate=v=>v?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(v)):'—';
-export const labels={potential:'潜在客户',following:'跟进中',cooperating:'合作中',closed:'已结束',pending:'待审核',approved:'已批准',rejected:'已驳回',superadmin:'超级管理员',admin:'管理员',employee:'普通员工',readonly:'只读用户',all:'全部客户',department:'本部门客户',own:'本人负责',assigned:'特定授权',mock:'Mock 演示',manual:'人工提案',ai:'AI 分析'};
+export const labels={potential:'潜在客户',following:'跟进中',cooperating:'合作中',closed:'已结束',pending:'待审核',approved:'已批准',rejected:'已驳回',superadmin:'超级管理员',admin:'管理员',employee:'普通员工',readonly:'只读用户',all:'全部客户',department:'本部门客户',own:'本人负责',assigned:'特定授权',manual:'人工提案',ai:'AI 分析'};
 export const businessLabels={needs:'业务需求',purchase_stage:'购买阶段',concerns:'关注因素',communication_preferences:'沟通偏好',objections:'客户异议'};
 export const dims=['Ne','Ni','Se','Si','Te','Ti','Fe','Fi'];
 export const canWrite=()=>session.user?.role!=='readonly';

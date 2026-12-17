@@ -1,7 +1,10 @@
 """Keep the CRM bound to the current private IPv4 of one LAN interface."""
 import ipaddress
+import argparse
 import os
 from pathlib import Path
+import platform
+import re
 import signal
 import subprocess
 import sys
@@ -21,12 +24,34 @@ def request_stop(signum, frame):
 
 
 def private_address(interface):
+    commands = []
+    if platform.system() == 'Darwin':
+        commands.append(['/usr/sbin/ipconfig', 'getifaddr', interface])
+    commands.extend((['ip', '-4', '-o', 'addr', 'show', 'dev', interface], ['ifconfig', interface]))
+    for command in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+            candidates = re.findall(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?', result.stdout)
+            for value in candidates:
+                address = ipaddress.ip_interface(value).ip if '/' in value else ipaddress.ip_address(value)
+                if address.version == 4 and any(address in network for network in NETWORKS):
+                    return str(address)
+        except (ValueError, OSError, subprocess.TimeoutExpired, IndexError):
+            continue
+    return None
+
+
+def validate_host(host):
     try:
-        result = subprocess.run(['/usr/sbin/ipconfig', 'getifaddr', interface], capture_output=True, text=True, timeout=5)
-        address = ipaddress.ip_address(result.stdout.strip())
-        return str(address) if address.version == 4 and any(address in network for network in NETWORKS) else None
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        return None
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        raise SystemExit('HOST 必须为明确的回环或私网 IP 地址') from None
+    private = (address.is_loopback or
+               (address.version == 4 and any(address in network for network in NETWORKS)) or
+               (address.version == 6 and address in ipaddress.ip_network('fc00::/7')))
+    if not private or address.is_unspecified:
+        raise SystemExit('仅允许绑定明确的回环或私网 IP，禁止通配地址和公网 IP')
+    return str(address)
 
 
 def stop_child(child):
@@ -39,7 +64,11 @@ def stop_child(child):
             child.wait(timeout=5)
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='跟随局域网网卡地址运行 CRM')
+    parser.add_argument('--host', help='固定绑定的回环或私网 IP，例如 127.0.0.1')
+    parser.add_argument('--interface', help='自动检测时使用的网卡，默认读取 LAN_INTERFACE 或 en0')
+    args = parser.parse_args([] if argv is None else argv)
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
     child = None
@@ -47,8 +76,8 @@ def main():
     try:
         while not stopping:
             config = dotenv_values(ENV_FILE)
-            interface = config.get('LAN_INTERFACE') or 'en0'
-            target = private_address(interface)
+            interface = args.interface or config.get('LAN_INTERFACE') or 'en0'
+            target = validate_host(args.host) if args.host else private_address(interface)
             if target != current or (target and (child is None or child.poll() is not None)):
                 stop_child(child)
                 child = None
@@ -68,4 +97,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1:])

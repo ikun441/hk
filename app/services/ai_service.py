@@ -1,14 +1,23 @@
 import json
+import ipaddress
 import logging
 import os
 import re
+import stat
+import tempfile
+import threading
+from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
 from pydantic import ValidationError
 from fastapi import HTTPException
 from ..models import Setting
-from ..schemas import Proposal, JungianAssessment, JungianGuidance, KnowledgeCitation
+from ..schemas import Proposal, KnowledgeCitation
 from . import jungian_service, knowledge_service
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+AI_RUNTIME_KEYS = ('AI_MODEL', 'AI_BASE_URL', 'AI_API_KEY')
+RUNTIME_LOCK = threading.RLock()
 
 REFUSAL = re.compile(r'不要.{0,5}联系|别.{0,5}联系|停止.{0,5}联系|不再.{0,5}联系|拒绝.{0,5}营销|退订|别推销')
 
@@ -30,11 +39,111 @@ def mask_value(value, secrets):
         return [mask_value(v, secrets) for v in value]
     return value
 
-def config_status(db):
+
+def validate_base_url(value):
+    """Validate an OpenAI-compatible endpoint before it is persisted or called.
+
+    HTTPS endpoints may be remote. Plain HTTP is intentionally limited to loopback
+    so a local model at 127.0.0.1 can be used without allowing cleartext Internet
+    credentials.
+    """
+    value = (value or '').strip()
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(422, 'AI 接口地址格式或端口无效') from None
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value) or port == 0:
+        raise HTTPException(422, 'AI 接口地址格式或端口无效')
+    if parsed.scheme not in ('https', 'http') or not parsed.hostname:
+        raise HTTPException(422, 'AI 接口地址必须是 HTTPS，或使用本机 127.0.0.1/localhost 的 HTTP')
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise HTTPException(422, 'AI 接口地址不能包含账号、密码、查询参数或片段')
+    if parsed.scheme == 'http':
+        host = parsed.hostname.lower().rstrip('.')
+        loopback = host == 'localhost'
+        try:
+            loopback = loopback or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            pass
+        if not loopback:
+            raise HTTPException(422, '明文 HTTP 仅允许连接本机 127.0.0.1 或 localhost')
+    return value.rstrip('/')
+
+
+def store_runtime_config(updates):
+    with RUNTIME_LOCK:
+        _store_runtime_config(updates)
+
+
+def _store_runtime_config(updates):
+    """Atomically persist AI runtime settings and update the running process.
+
+    The API key is written only to the mode-600 .env file and is never returned
+    to the browser. Updating os.environ makes the next request use the new value
+    without a process restart.
+    """
+    updates = {key: str(value) for key, value in updates.items() if key in AI_RUNTIME_KEYS and value is not None}
+    if not updates:
+        return
+    env_path = ROOT / '.env'
+    try:
+        existing = env_path.read_text(encoding='utf-8') if env_path.exists() else ''
+        names = set(updates)
+        # Retire the obsolete mode flag from older `.env` files.
+        lines = [line for line in existing.splitlines()
+                 if not line.lstrip().startswith('AI_MODE=')
+                 and not any(line.lstrip().startswith(name + '=') for name in names)]
+        for name, value in updates.items():
+            # Clearing a secret removes the entry entirely instead of leaving an
+            # empty credential that can be mistaken for a configured key.
+            if name == 'AI_API_KEY' and not value:
+                continue
+            lines.append(f'{name}={json.dumps(value, ensure_ascii=False)}')
+        content = '\n'.join(lines) + ('\n' if lines else '')
+        fd, temp_name = tempfile.mkstemp(prefix='.env.', dir=ROOT)
+        try:
+            os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+            with os.fdopen(fd, 'w', encoding='utf-8') as target:
+                target.write(content)
+                target.flush()
+                os.fsync(target.fileno())
+            os.replace(temp_name, env_path)
+            os.chmod(env_path, stat.S_IRUSR | stat.S_IWUSR)
+        except Exception:
+            try:
+                os.unlink(temp_name)
+            except FileNotFoundError:
+                pass
+            raise
+    except OSError:
+        raise HTTPException(500, '无法安全保存 AI 配置，请检查服务目录权限') from None
+    for key, value in updates.items():
+        if key == 'AI_API_KEY' and not value:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+
+def runtime_config(db):
     enabled = db.get(Setting, 'external_ai_enabled')
     policy = db.get(Setting, 'data_policy')
-    mode = os.getenv('AI_MODE', 'mock')
-    return {'mode': mode, 'configured': bool(os.getenv('AI_API_KEY')), 'model': os.getenv('AI_MODEL', 'deepseek-chat'), 'base_url': os.getenv('AI_BASE_URL', 'https://api.deepseek.com/v1'), 'external_ai_enabled': bool(enabled and enabled.value), 'data_policy': policy.value if policy else ''}
+    # Capture all provider settings once so an in-flight request never combines
+    # a newly rotated key with the previous endpoint or model. The retired
+    # AI_MODE environment variable is intentionally ignored.
+    with RUNTIME_LOCK:
+        api_key = os.getenv('AI_API_KEY', '')
+        model = os.getenv('AI_MODEL', 'deepseek-chat')
+        base_url = os.getenv('AI_BASE_URL', 'https://api.deepseek.com/v1')
+    return {'mode': 'real', 'configured': bool(api_key), 'api_key_configured': bool(api_key),
+            'api_key': api_key, 'model': model, 'base_url': base_url,
+            'external_ai_enabled': bool(enabled and enabled.value),
+            'data_policy': policy.value if policy else ''}
+
+
+def config_status(db):
+    cfg = runtime_config(db)
+    cfg.pop('api_key', None)
+    return cfg
 
 def protect_refusal(proposal, messages):
     if any(m.speaker == 'customer' and REFUSAL.search(m.content) for m in messages):
@@ -46,59 +155,20 @@ def protect_refusal(proposal, messages):
             proposal.jungian_guidance.wording_tips = ['简短确认收到拒绝，停止营销；仅处理已经授权的必要服务事项。']
     return proposal
 
-def mock_jungian(proposal, messages, profile, db):
-    patterns = {
-        'Ne': ['多个备选方案', '不同的新方案'], 'Ni': ['长期方向', '整体脉络'],
-        'Se': ['现场实例', '实际案例'], 'Si': ['交接清单', '固定流程', '标准流程'],
-        'Te': ['表格', '逐项', '分别列', '责任清单', '每个步骤'],
-        'Ti': ['比较依据', '解释原理', '逻辑依据'],
-        'Fe': ['团队协调', '共同确认'], 'Fi': ['自主决定', '个人价值'],
-    }
-    used = jungian_service.used_ids(db, profile.customer_id)
-    assessments = {}
-    focus = []
-    for dim in jungian_service.DIMS:
-        found = next((m for m in messages if m.speaker == 'customer' and
-                      any(term in m.content for term in patterns[dim])), None)
-        if found:
-            assessments[dim] = JungianAssessment(confidence='low',
-                evidence=[{'message_id':found.id,'quote':found.content[:500]}],
-                reasoning='Mock 规则演示：原文有明确的表达偏好线索，不能据此确定人格。',
-                expression_tip=jungian_service.STYLE_RULES[dim].split('：')[-1])
-            setattr(proposal.jungian_updates, dim, 0 if found.id in used else 2)
-            focus.append(dim)
-        else:
-            assessments[dim] = JungianAssessment(reasoning='当前原文没有足够的表达偏好线索，保持原分数。')
-    proposal.jungian_analysis = assessments
-    tips = [assessments[d].expression_tip for d in focus]
-    proposal.jungian_guidance = JungianGuidance(dimensions=focus, wording_tips=tips,
-        summary=('Mock 探索性表达参考：'+ '；'.join(f'{d}：{assessments[d].expression_tip}' for d in focus)) if focus else
-                '八维暂无可用线索；本次话术采用已明确的业务需求，不补造人格结论。')
-    if tips:
-        proposal.suggested_reply = '我们会'+ '，并'.join(tips)+'。'+proposal.suggested_reply
-    proposal.reasoning_summary += ' 八维参与方式见逐维原文和话术参考说明。'
-    return proposal
-
-
 def analyze(db, customer, profile, messages, external_consent, user):
-    cfg = config_status(db)
+    cfg = runtime_config(db)
     embedding_cfg = knowledge_service.embedding_settings(db)
-    if cfg['mode'] not in ('mock', 'real'):
-        raise HTTPException(503, 'AI_MODE 仅支持 mock 或 real')
-    if cfg['mode'] == 'real':
-        if (not cfg['configured'] or not cfg['external_ai_enabled']
-                or not cfg['data_policy'].strip() or not external_consent):
-            raise HTTPException(409, '真实 AI 需要服务端密钥、启用外发规则，并确认本次处理已获授权及完成脱敏检查')
-        if not cfg['base_url'].startswith('https://'):
-            raise HTTPException(503, '真实 AI 地址必须使用 HTTPS')
+    if (not cfg['configured'] or not cfg['external_ai_enabled']
+            or not cfg['data_policy'].strip() or not external_consent):
+        raise HTTPException(409, '真实 AI 需要服务端密钥、启用外发规则，并确认本次处理已获授权及完成脱敏检查')
+    # Remote providers must use HTTPS. A local model may use plain HTTP on
+    # loopback, which keeps the key on the same machine while supporting
+    # common local OpenAI-compatible servers.
+    cfg['base_url'] = validate_base_url(cfg['base_url'])
     knowledge_query = '\n'.join(m.content[:1000] for m in messages if m.speaker == 'customer')[-8000:]
     knowledge_department = customer.department_id if user.role == 'superadmin' else user.department_id
-    # In mock mode never send a query to an external embedding provider. Real mode has
-    # already passed the existing per-analysis consent and external-AI configuration gate.
-    may_use_external_embedding = cfg['mode'] == 'real' and external_consent
-    if embedding_cfg['provider'] == 'openai_compatible' and not may_use_external_embedding:
-        knowledge_hits = []
-    elif knowledge_query.strip():
+    may_use_external_embedding = external_consent
+    if knowledge_query.strip():
         if embedding_cfg['provider'] == 'openai_compatible':
             secrets = [customer.name, customer.contact, customer.contact_info]
             knowledge_query = mask_value(knowledge_query, secrets)
@@ -109,24 +179,6 @@ def analyze(db, customer, profile, messages, external_consent, user):
     else:
         knowledge_hits = []
     citations = [KnowledgeCitation.model_validate(hit) for hit in knowledge_hits]
-    if cfg['mode'] == 'mock':
-        customer_messages = [m for m in messages if m.speaker == 'customer']
-        evidence = customer_messages or messages
-        concerns = []
-        for term in ['价格','费用','响应','及时','合规','明细']:
-            if any(term in m.content for m in customer_messages):
-                concerns.append(f'客户提及“{term}”，具体要求待确认')
-        updates = {'concerns': concerns} if concerns else {}
-        proposal = Proposal(customer_id=customer.id, evidence_message_ids=[m.id for m in evidence], business_profile_updates=updates,
-            jungian_updates={}, needs_summary='Mock 演示：请结合原文确认客户的具体业务需求。',
-            suggested_reply='方便进一步说明您希望我们优先解决的具体问题吗？', avoid_reply='未经确认即承诺结果或贬低其他服务商。',
-            questions=['您希望我们优先解决的业务问题是什么？'], next_steps=['核实业务需求后，再确认服务范围和跟进安排。'],
-            reasoning_summary='Mock 演示，按明确关键词提取关注项；八维按明确表达线索给出小幅探索性建议。')
-        proposal = mock_jungian(proposal, messages, profile, db)
-        proposal.knowledge_citations = citations
-        if citations:
-            proposal.reasoning_summary += ' Mock 演示已检索知识库资料，正式使用前请核对引用来源。'
-        return protect_refusal(proposal, messages), 'mock'
     secrets = [customer.name, customer.contact, customer.contact_info]
     counted = jungian_service.used_ids(db, customer.id)
     payload = mask_value({'customer_id':customer.id, 'current_business_profile': profile.business,
@@ -166,7 +218,7 @@ def analyze(db, customer, profile, messages, external_consent, user):
             # This task is structured extraction; keep the complete final JSON within its budget.
             if urlsplit(cfg['base_url']).hostname == 'api.deepseek.com':
                 body['thinking'] = {'type':'disabled'}
-            response = client.post(cfg['base_url'].rstrip('/')+'/chat/completions', headers={'Authorization':'Bearer '+os.environ['AI_API_KEY']}, json=body)
+            response = client.post(cfg['base_url'].rstrip('/')+'/chat/completions', headers={'Authorization':'Bearer '+cfg['api_key']}, json=body)
             response.raise_for_status()
             choice = response.json()['choices'][0]
             if choice.get('finish_reason') == 'length':

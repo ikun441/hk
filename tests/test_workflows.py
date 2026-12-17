@@ -18,7 +18,7 @@ from conftest import PASSWORD
 
 
 def submit(root,cid,manual=None):
-    data={'manual_proposal':manual} if manual else {}
+    data={'manual_proposal':manual} if manual else {'external_consent': True}
     r=root.post(f'/api/customers/{cid}/analyze',json=data)
     assert r.status_code==201,r.text
     return r.json()
@@ -164,9 +164,9 @@ def test_import_rechecks_permission_and_batch_owner(env,root,customer):
     assert result.json()['failed']==1
 
 
-def test_mock_proposal_does_not_mutate_before_approval(root,customer,message):
+def test_ai_proposal_does_not_mutate_before_approval(root,customer,message):
     cid=customer['id'];req=submit(root,cid)
-    assert req['source']=='mock' and req['status']=='pending'
+    assert req['source']=='ai' and req['status']=='pending'
     before=root.get(f'/api/customers/{cid}/profile').json()
     assert before['version']==0 and before['business']['concerns']==[]
     approved=root.post(f'/api/requests/{req["id"]}/review',json={'action':'approve','expected_version':0})
@@ -174,7 +174,7 @@ def test_mock_proposal_does_not_mutate_before_approval(root,customer,message):
     after=root.get(f'/api/customers/{cid}/profile').json()
     assert after['version']==1 and after['business']['concerns']
     assert after['field_meta']['concerns']['evidence_message_ids']==[message['id']]
-    assert set(after['scores'].values())=={50}
+    assert after['scores']['Te']==52
 
 
 def test_duplicate_evidence_no_extra_score_and_restore(root,customer,message):
@@ -231,7 +231,8 @@ def test_wrong_customer_evidence_and_bad_ai_schema(root,customer,message):
 
 
 def test_real_ai_gate_and_malformed_output(root,customer,message,monkeypatch):
-    monkeypatch.setenv('AI_MODE','real');monkeypatch.setenv('AI_API_KEY','test-only-key')
+    monkeypatch.setenv('AI_API_KEY','test-only-key')
+    assert root.put('/api/admin/settings',json={'company_name':'企客','external_ai_enabled':False,'data_policy':''}).status_code==200
     assert root.post(f'/api/customers/{customer["id"]}/analyze',json={'external_consent':True}).status_code==409
     assert root.put('/api/admin/settings',json={'company_name':'企客','external_ai_enabled':True,'data_policy':'仅授权、脱敏业务聊天'}).status_code==200
     response=type('Response',(),{'raise_for_status':lambda self:None,'json':lambda self:{'choices':[{'message':{'content':'not-json'}}]}})()
@@ -337,7 +338,7 @@ def test_password_whitespace_preserved(root,env):
 
 
 def test_real_ai_valid_response_and_redacted_payload(root,customer,message,monkeypatch):
-    monkeypatch.setenv('AI_MODE','real');monkeypatch.setenv('AI_API_KEY','never-expose-this-key')
+    monkeypatch.setenv('AI_API_KEY','never-expose-this-key')
     root.put('/api/admin/settings',json={'company_name':'企客','external_ai_enabled':True,'data_policy':'已授权业务数据的脱敏处理'})
     document=root.post('/api/admin/knowledge',json={'title':'费用说明','content':'服务费用明细需要按服务范围逐项确认。','source':'服务手册','department_id':1})
     assert document.status_code==201,document.text

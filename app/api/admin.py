@@ -4,7 +4,7 @@ from ..db import get_db
 from ..models import User, Department, Role, LoginSession, Customer, Audit, Setting
 from ..schemas import UserIn, UserEdit, DepartmentIn, SettingsIn
 from ..auth import current_user, admin, hasher, user_dict, audit
-from ..services.ai_service import config_status
+from ..services import ai_service
 from ..core import SESSION_HOURS
 from .common import page_query, serialize
 
@@ -130,20 +130,43 @@ def delete_department(department_id:int,user=Depends(current_user),db=Depends(ge
 def settings(user=Depends(current_user),db=Depends(get_db)):
     admin(user)
     company=db.get(Setting,'company_name')
-    return {'company_name':company.value if company else '企业客户 CRM','ai':config_status(db),'session_hours':SESSION_HOURS}
+    return {'company_name':company.value if company else '企业客户 CRM','ai':ai_service.config_status(db),'session_hours':SESSION_HOURS}
 
 @router.put('/settings')
 def save_settings(data:SettingsIn,user=Depends(current_user),db=Depends(get_db)):
     admin(user,super_only=True)
     if data.external_ai_enabled and not data.data_policy.strip():
         raise HTTPException(422,'启用外发前必须填写数据处理规则')
-    for key,value in data.model_dump().items():
+    runtime = {}
+    if data.ai_model is not None:
+        runtime['AI_MODEL'] = data.ai_model.strip()
+    if data.ai_base_url is not None:
+        runtime['AI_BASE_URL'] = ai_service.validate_base_url(data.ai_base_url)
+    if data.clear_ai_api_key:
+        runtime['AI_API_KEY'] = ''
+    elif data.ai_api_key is not None and data.ai_api_key:
+        runtime['AI_API_KEY'] = data.ai_api_key
+    if runtime:
+        ai_service.store_runtime_config(runtime)
+    for key,value in {
+        'company_name': data.company_name,
+        'external_ai_enabled': data.external_ai_enabled,
+        'data_policy': data.data_policy,
+    }.items():
         setting=db.get(Setting,key)
         if setting:
             setting.value=value
         else:
             db.add(Setting(key=key,value=value))
-    audit(db,user,'settings.update',detail=data.model_dump())
+    audit(db,user,'settings.update',detail={
+        'company_name': data.company_name,
+        'external_ai_enabled': data.external_ai_enabled,
+        'data_policy_length': len(data.data_policy),
+        'ai_model': runtime.get('AI_MODEL'),
+        'ai_base_url': runtime.get('AI_BASE_URL'),
+        'ai_api_key_updated': 'AI_API_KEY' in runtime,
+        'ai_api_key_cleared': data.clear_ai_api_key,
+    })
     db.commit()
     return {'ok':True}
 

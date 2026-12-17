@@ -182,7 +182,7 @@ def workspace(user=Depends(current_user),db=Depends(get_db)):
     from ..services.ai_service import config_status
     company=db.get(Setting,'company_name')
     cfg=config_status(db)
-    return {'company_name':company.value if company else '企业客户 CRM','ai_mode':cfg['mode'],'external_ai_enabled':cfg['external_ai_enabled'],'data_policy':cfg['data_policy']}
+    return {'company_name':company.value if company else '企业客户 CRM','external_ai_enabled':cfg['external_ai_enabled'],'data_policy':cfg['data_policy']}
 
 
 @router.get('/customers/{customer_id}/insights')
